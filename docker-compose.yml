@@ -72,7 +72,6 @@ services:
       PREFECT_API_URL: http://prefect-server:4200/api
       PYTHONPATH: /app
     volumes:
-      # Apenas para desenvolvimento local; remova na versão final/produção
       - .:/app
       - /app/.venv
     depends_on:
