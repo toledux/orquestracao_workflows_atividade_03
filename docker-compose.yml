@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: prefect-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-prefect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prefect}
+      POSTGRES_DB: ${POSTGRES_DB:-prefect}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prefect} -d ${POSTGRES_DB:-prefect}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  prefect-server:
+    image: prefecthq/prefect:3-latest
+    container_name: prefect-server
+    command: ["prefect", "server", "start", "--host", "0.0.0.0", "--port", "4200"]
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: >-
+        postgresql+asyncpg://${POSTGRES_USER:-prefect}:${POSTGRES_PASSWORD:-prefect}@postgres:5432/${POSTGRES_DB:-prefect}
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+      PREFECT_API_URL: http://localhost:4200/api
+    ports:
+      - "4200:4200"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  prefect-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: prefect-init
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        prefect work-pool create "${PREFECT_WORK_POOL:-calango_work_pool}" --type process || true
+        python /app/deploy.py
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_WORK_POOL: ${PREFECT_WORK_POOL:-calango_work_pool}
+      PYTHONPATH: /app
+    volumes:
+      - .:/app
+      - /app/.venv
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+    restart: "no"
+
+  prefect-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: prefect-worker
+    command: ["prefect", "worker", "start", "--pool", "${PREFECT_WORK_POOL:-calango_work_pool}"]
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PYTHONPATH: /app
+    volumes:
+      # Apenas para desenvolvimento local; remova na versão final/produção
+      - .:/app
+      - /app/.venv
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+      prefect-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
